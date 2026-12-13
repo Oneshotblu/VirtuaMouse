@@ -1,0 +1,14 @@
+# Build output
+/target/
+/installer/target/
+/dist/*
+!/dist/.gitkeep
+/backup/
+/shots/
+
+# Release artefacts and temporary files
+*.part
+*.log
+
+# Task notes
+TASK*.md

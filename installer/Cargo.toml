@@ -1,0 +1,39 @@
+[package]
+name = "virtuamouse-setup"
+version = "1.0.0"
+edition = "2021"
+description = "VirtuaMouse installer and uninstaller"
+publish = false
+build = "build.rs"
+
+# Kept out of the app workspace on purpose: the installer has its own lockfile
+# and release profile, and gets built only by scripts/release.ps1.
+[workspace]
+
+[dependencies]
+eframe = { version = "0.38.0", default-features = false, features = [
+    "accesskit",
+    "default_fonts",
+    "glow",
+] }
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+windows = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = true

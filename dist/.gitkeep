@@ -1,0 +1,2 @@
+# Release artefacts land here (scripts/release.ps1): VirtuaMouse-Setup-<ver>.exe
+# and VirtuaMouse-<ver>.apk. The folder itself stays in the tree.

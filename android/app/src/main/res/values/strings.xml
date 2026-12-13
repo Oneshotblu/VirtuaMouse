@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">VirtuaMouse</string>
+    <string name="mode_touchpad">Touchpad</string>
+    <string name="mode_motion">Motion sensors</string>
+    <string name="mode_minority_report">Minority report</string>
+    <string name="mode_minority_report_spaceview">Minority report (SpaceView)</string>
+    <string name="licenses">Hand and head tracking use Google MediaPipe Tasks Vision and the MediaPipe Hand Landmarker and Face Landmarker models (hand_landmarker.task, face_landmarker.task, float16). All are \u00A9 Google and licensed under the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0). The models run on this phone only; camera frames, hand landmarks and face landmarks are never stored or sent (head tracking sends only the head position to your PC).</string>
+</resources>

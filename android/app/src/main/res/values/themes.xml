@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.VirtuaMouse" parent="Theme.AppCompat.NoActionBar">
+        <item name="android:windowBackground">@color/vm_bg</item>
+        <item name="android:colorBackground">@color/vm_bg</item>
+        <item name="android:statusBarColor">@color/vm_bg</item>
+        <item name="android:navigationBarColor">@color/vm_bg</item>
+        <item name="android:textColorPrimary">@color/vm_text</item>
+        <item name="android:textColorSecondary">@color/vm_text_dim</item>
+        <item name="colorAccent">@color/vm_accent</item>
+        <item name="colorPrimary">@color/vm_accent</item>
+        <item name="colorPrimaryDark">@color/vm_bg</item>
+        <item name="colorControlActivated">@color/vm_accent</item>
+    </style>
+</resources>

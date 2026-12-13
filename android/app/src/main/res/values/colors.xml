@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="vm_bg">#0E1116</color>
+    <color name="vm_surface">#171C24</color>
+    <color name="vm_surface_high">#222A35</color>
+    <color name="vm_accent">#4F8CFF</color>
+    <color name="vm_text">#F2F5FA</color>
+    <color name="vm_text_dim">#93A0B4</color>
+    <color name="vm_green">#3ED598</color>
+    <color name="vm_amber">#F2B84B</color>
+    <color name="vm_red">#FF6161</color>
+    <color name="vm_purple">#B07CFF</color>
+    <color name="vm_grid">#252D38</color>
+    <color name="vm_launcher_background">#061018</color>
+</resources>
