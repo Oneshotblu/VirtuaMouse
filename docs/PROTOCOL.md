@@ -140,7 +140,7 @@ auto-reconnect for that PC and tells the user.
 | 0x22 | SCROLL | phone→PC | v i16, h i16 | 120 = one wheel notch; v>0 scrolls up (away from user), h>0 scrolls right |
 | 0x23 | ZOOM | phone→PC | delta i16 | 120 = one zoom step; >0 zoom in. PC = Ctrl held + vertical wheel(delta) |
 | 0x24 | RELEASE_ALL | phone→PC | — | release every held button |
-| 0x30 | PING | phone→PC | t u64 (phone ms) | phone sends every 2 s while connected |
+| 0x30 | PING | phone→PC | t u64 (phone ms) | phone sends every 1 s while connected |
 | 0x31 | PONG | PC→phone | t u64 (echo) | PC answers each PING; phone shows round-trip time |
 | 0x32 | BYE | both | reason u8: 0 user disconnected, 1 revoked by PC, 2 removed on phone, 3 PC app closing | then close |
 | 0x34 | KEEPALIVE | phone→PC | — | sent every 100 ms while the touchpad screen is visible and nothing else was sent for 100 ms. Keeps the Bluetooth link out of low-power sniff mode (first-movement lag). PC: counts as activity, no reply. |
@@ -202,16 +202,16 @@ phone app still works over Bluetooth:
 - PC must NOT use `SO_RCVTIMEO` on the Bluetooth socket (Microsoft: after a receive timeout the
   socket state is indeterminate). Wait for data with `select`/`WSAPoll` (or a dedicated blocking
   reader thread + channel) instead.
-- Phone: MOVE is sent at once when ≥ 4 ms passed since the last MOVE, otherwise accumulated and
-  flushed by a 4 ms timer (max ~250 Hz). Any pending MOVE is flushed BEFORE a
+- Phone: MOVE is sent at once when ≥ 8 ms passed since the last MOVE on Bluetooth (4 ms on USB),
+  otherwise accumulated and flushed by an 8 ms timer (max ~125 Hz; ~250 Hz on USB). Any pending MOVE is flushed BEFORE a
   BUTTON/SCROLL/ZOOM frame. BUTTON frames are never dropped or merged.
 - Phone uses MotionEvent historical points; sub-pixel remainders are carried over (no truncation
   loss).
-- Liveness: PC treats 6 s without any frame as a lost link. Phone treats 6 s without PONG as a
+- Liveness: PC treats 8 s without any frame as a lost link. Phone treats 8 s without PONG as a
   lost link.
 - On a lost link: PC releases all held buttons (and Ctrl) immediately; phone stops sending input,
-  forgets held buttons, and reconnects (mode RECONNECT) only to the last active PC with backoff
-  1, 2, 4, 8, 15, 30, 30… s, and again when Bluetooth turns on. Input resumes only after a new
+  forgets held buttons, and reconnects (mode RECONNECT) only to the last active PC: first retry
+  immediate, then 0.5, 1, 2, 4, 8, 15 s (15 s from then on), and again when Bluetooth turns on. Input resumes only after a new
   authenticated ACCEPT.
 - Only one active mouse session at a time on both sides.
 

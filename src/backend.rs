@@ -101,6 +101,8 @@ pub enum Command {
     SetTrayOnConnect(bool),
     /// Open the folder of the persistent log in Explorer.
     OpenLogFolder,
+    /// Add a line to the Activity log (and the log file).
+    Log(String),
     /// Save slot `0..20` (persisted on the PC, then sent to the connected phone).
     SetQuickSlot(usize, QuickSlot),
     /// Swap buttons `a` and `b` (a move when one is empty); persisted, then sent to the phone.

@@ -115,6 +115,7 @@ pub struct FakeHooks {
     pub asks: Mutex<Vec<(String, String)>>,
     pub paired: Mutex<Vec<(Uuid, String)>>,
     pub started: Mutex<Vec<(Uuid, String)>>,
+    pub authenticated: Mutex<Vec<Uuid>>,
     pub ended: Mutex<Vec<(Uuid, String)>>,
     pub inputs: Mutex<Vec<Msg>>,
     pub close: Mutex<Option<u8>>,
@@ -136,6 +137,7 @@ impl FakeHooks {
             asks: Mutex::new(Vec::new()),
             paired: Mutex::new(Vec::new()),
             started: Mutex::new(Vec::new()),
+            authenticated: Mutex::new(Vec::new()),
             ended: Mutex::new(Vec::new()),
             inputs: Mutex::new(Vec::new()),
             close: Mutex::new(None),
@@ -185,6 +187,10 @@ impl PcHooks for FakeHooks {
 
     fn begin_session(&self, _phone_id: Uuid) -> Decision {
         *self.decision.lock().unwrap()
+    }
+
+    fn authenticated(&self, phone_id: Uuid) {
+        self.authenticated.lock().unwrap().push(phone_id);
     }
 
     fn ask_user(&self, phone_name: &str, sas: &str, _timeout: Duration) -> bool {
@@ -532,6 +538,45 @@ fn rejects_bad_auth_tag() {
     auth[last] ^= 0x80;
     ph.send(&auth);
     assert_eq!(expect_reject(&mut ph), RejectReason::AuthFailed as u8);
+    ph.close();
+    handle.join().unwrap();
+}
+
+/// A HELLO that names a known phone (id and public key are not secret) but fails AUTH must not
+/// reach the step that closes that phone's older session; a valid AUTH does.
+#[test]
+fn older_session_is_closed_only_after_a_valid_auth() {
+    let pc_id = Uuid::new_v4();
+    let pc_static = random_secret_key();
+    let pc_pub = public_sec1(&pc_static);
+    let hooks = Arc::new(FakeHooks::new(pc_id, pc_static));
+    let phone = PhoneIdentity::new(Uuid::new_v4(), "P", random_secret_key());
+    hooks.trust(phone.id, phone.public());
+
+    // Forged AUTH: begin_session has run (CHALLENGE came back), `authenticated` has not.
+    let (mut ph, handle) = spawn_server(hooks.clone(), fast_cfg());
+    let (mut hs, hello) = PhoneHandshake::start(&phone, Mode::Reconnect, pc_id, &pc_pub, None).unwrap();
+    ph.send(&hello);
+    let challenge = ph.expect();
+    assert_eq!(challenge[0], T_CHALLENGE);
+    assert!(hooks.authenticated.lock().unwrap().is_empty(), "nothing is replaced on a bare HELLO");
+    let mut auth = hs.on_challenge(&challenge).unwrap();
+    let last = auth.len() - 1;
+    auth[last] ^= 0x80;
+    ph.send(&auth);
+    assert_eq!(expect_reject(&mut ph), RejectReason::AuthFailed as u8);
+    ph.close();
+    handle.join().unwrap();
+    assert!(hooks.authenticated.lock().unwrap().is_empty(), "a failed AUTH replaces nothing");
+
+    // The real phone: authenticated before its session starts.
+    let (mut ph, handle) = spawn_server(hooks.clone(), fast_cfg());
+    let (mut hs, hello) = PhoneHandshake::start(&phone, Mode::Reconnect, pc_id, &pc_pub, None).unwrap();
+    ph.send(&hello);
+    let auth = hs.on_challenge(&ph.expect()).unwrap();
+    ph.send(&auth);
+    assert_eq!(ph.expect()[0], T_ACCEPT);
+    assert_eq!(*hooks.authenticated.lock().unwrap(), vec![phone.id]);
     ph.close();
     handle.join().unwrap();
 }

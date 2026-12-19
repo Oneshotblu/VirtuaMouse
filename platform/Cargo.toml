@@ -10,9 +10,14 @@ path = "src/lib.rs"
 
 [dependencies]
 windows = { version = "0.101", features = [
+    "Devices_WiFiDirect",
+    "Foundation",
+    "Security_Credentials",
     "Win32_Foundation",
     "Win32_Media",
     "Win32_Devices_Bluetooth",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
     "Win32_Networking_WinSock",
     "Win32_Graphics_Gdi",
     "Win32_Security",
@@ -27,3 +32,4 @@ windows = { version = "0.101", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 image = { version = "0.25.10", default-features = false, features = ["png"] }
+rand = "0.10"

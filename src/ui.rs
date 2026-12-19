@@ -16,6 +16,7 @@ use crate::backend::{
 };
 use vm_platform::ShowSignal;
 
+mod apk_share;
 mod quick_edit;
 use quick_edit::{quick_card, QuickEdit};
 
@@ -63,6 +64,8 @@ pub struct VirtuaUi {
     quick_icons: Vec<Option<(u64, TextureHandle)>>,
     /// Quick launch edit mode (long press: buttons wiggle, drag to swap, x to remove).
     quick_edit: QuickEdit,
+    /// "Get the Android app" window: serves the APK on a temporary local page.
+    apk: apk_share::ApkPanel,
     /// Update check, the red Update button and its window.
     update: crate::updates::UpdateUi,
     /// `--demo`: the update check never touches the network.
@@ -120,6 +123,7 @@ impl VirtuaUi {
             quick_icons: vec![None; QL_SLOTS],
             // VM_QUICK_EDIT only matters for the development screenshot (`--screenshot`).
             quick_edit: QuickEdit::new(has_shot && std::env::var_os("VM_QUICK_EDIT").is_some()),
+            apk: apk_share::ApkPanel::new(),
             update: crate::updates::UpdateUi::new(),
             demo,
         }
@@ -282,6 +286,11 @@ impl VirtuaUi {
 
 impl eframe::App for VirtuaUi {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        let mut commands = Vec::new();
+        self.apk.close(&mut commands);
+        for command in commands {
+            self.backend.send(command);
+        }
         self.backend.shutdown();
     }
 
@@ -326,6 +335,7 @@ impl eframe::App for VirtuaUi {
         }
 
         let mut commands: Vec<Command> = Vec::new();
+        let mut want_apk = false;
         // No QR once the code expired or was used: it is only replaced by "New code".
         // The muted panel that replaces it keeps the size of the last QR (207 before the first one).
         let qr = if state.qr_status == QrStatus::Active {
@@ -348,7 +358,7 @@ impl eframe::App for VirtuaUi {
                 ui.horizontal_top(|ui| {
                     ui.vertical(|ui| {
                         ui.set_width(392.0);
-                        pair_card(ui, &state, qr, &mut commands);
+                        pair_card(ui, &state, qr, &mut commands, &mut want_apk);
                     });
                     ui.add_space(18.0);
                     ui.vertical(|ui| {
@@ -395,6 +405,12 @@ impl eframe::App for VirtuaUi {
         }
 
         quick_editor_window(&ctx, &mut self.quick_editor, &mut commands);
+
+        // Never in a screenshot: the page and the Wi-Fi network only start from a click.
+        if want_apk && self.screenshot.is_none() {
+            self.apk.open(&ctx, apk_share::find_apk(), &mut commands);
+        }
+        self.apk.window(&ctx, &mut commands);
 
         // The installer runs after this program closes (as after a tray Quit).
         if self.update.window(&ctx) {
@@ -575,6 +591,7 @@ fn pair_card(
     state: &UiState,
     qr: (Option<TextureId>, f32),
     commands: &mut Vec<Command>,
+    want_apk: &mut bool,
 ) {
     card(ui, "Pair a new phone", |ui| {
         let max_qr = (ui.available_height() - 300.0).clamp(140.0, 260.0);
@@ -643,14 +660,32 @@ fn pair_card(
                 ),
         );
         ui.add_space(6.0);
-        let new_code = ui.add_sized(
-            [ui.available_width(), 34.0],
-            egui::Button::new(RichText::new("New code").strong())
-                .fill(ACCENT)
-                .corner_radius(8),
-        );
+        let (new_code, get_app) = ui
+            .horizontal(|ui| {
+                let app_width = 150.0;
+                let new_code = ui.add_sized(
+                    [ui.available_width() - app_width - ui.spacing().item_spacing.x, 34.0],
+                    egui::Button::new(RichText::new("New code").strong())
+                        .fill(ACCENT)
+                        .corner_radius(8),
+                );
+                let get_app = ui.add_sized(
+                    [app_width, 34.0],
+                    egui::Button::new(RichText::new("Get the Android app").size(12.0).color(TEXT))
+                        .fill(ROW)
+                        .corner_radius(8),
+                );
+                (new_code, get_app)
+            })
+            .inner;
         if new_code.clicked() {
             commands.push(Command::NewCode);
+        }
+        if get_app
+            .on_hover_text("Install VirtuaMouse on the phone from this PC, no internet needed")
+            .clicked()
+        {
+            *want_apk = true;
         }
         ui.add_space(6.0);
         ui.add(

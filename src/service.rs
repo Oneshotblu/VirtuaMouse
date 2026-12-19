@@ -968,6 +968,7 @@ impl Inner {
                     save_store(&mut st);
                 }
             }
+            Command::Log(text) => push_log(&mut st, text),
             Command::OpenLogFolder => {} // handled above, before the lock
             Command::SetQuickSlot(..) | Command::SwapQuickSlots(..) | Command::TestQuickSlot(_) => {} // handled above, before the lock
         }
@@ -1273,30 +1274,13 @@ impl PcHooks for Inner {
         if st.slots.iter().any(|s| s.phone_id != phone_id) {
             return Decision::Reject(RejectReason::Busy);
         }
-        // Same phone coming back (its old connection may be half dead and still waiting for its
-        // timeout): the old connections are closed at once and the new one is allowed. They are
-        // closed WITHOUT a BYE: a BYE would read as "the PC disconnected me" on the phone and
-        // stop its automatic reconnect.
+        // The same phone's older connections are NOT touched here: nobody has proved yet that
+        // this HELLO comes from that phone (see `authenticated`).
         let name = st
             .store
             .find(phone_id)
             .map(|p| p.name.clone())
             .unwrap_or_else(|| "phone".to_owned());
-        let mut replaced = 0;
-        for s in st.slots.iter_mut() {
-            if s.close.is_none() {
-                s.close = Some(CLOSE_SILENT);
-                s.replaced = true;
-                replaced += 1;
-            }
-        }
-        if replaced > 0 {
-            push_log(
-                &mut st,
-                format!("{name} connected again — its previous connection is replaced"),
-            );
-        }
-        self.cv.notify_all();
         let serial = self.serial_gen.fetch_add(1, Ordering::SeqCst) + 1;
         st.slots.push(Slot {
             serial,
@@ -1310,6 +1294,33 @@ impl PcHooks for Inner {
         });
         SERIAL.with(|s| s.set(serial));
         Decision::Allow
+    }
+
+    /// Same phone coming back, now with a valid AUTH (its old connection may be half dead and still
+    /// waiting for its timeout): the old connections are closed at once. They are closed WITHOUT a
+    /// BYE: a BYE would read as "the PC disconnected me" on the phone and stop its automatic
+    /// reconnect. Their own threads release the held buttons when they end.
+    fn authenticated(&self, phone_id: Uuid) {
+        let serial = my_serial();
+        let mut st = self.lock();
+        let mut replaced = 0;
+        for s in st.slots.iter_mut().filter(|s| s.serial != serial && s.close.is_none()) {
+            s.close = Some(CLOSE_SILENT);
+            s.replaced = true;
+            replaced += 1;
+        }
+        if replaced > 0 {
+            let name = st
+                .store
+                .find(phone_id)
+                .map(|p| p.name.clone())
+                .unwrap_or_else(|| "phone".to_owned());
+            push_log(
+                &mut st,
+                format!("{name} connected again — its previous connection is replaced"),
+            );
+            self.cv.notify_all();
+        }
     }
 
     fn ask_user(&self, phone_name: &str, sas: &str, timeout: Duration) -> bool {
@@ -2481,6 +2492,44 @@ mod tests {
         let _ = s_old.seal(&Msg::Ping(1));
         write_frame(&mut fresh.pipe, &s_new.seal(&Msg::Bye(0))).unwrap();
         fresh.thread.join().unwrap();
+    }
+
+    /// A HELLO that only names a paired phone (its id and public key are not secret) but cannot
+    /// prove it must leave that phone's live session alone.
+    #[test]
+    fn unauthenticated_hello_does_not_close_the_active_session() {
+        let inner = make_inner();
+        let alice = phone("Alice");
+        let (mut live, mut s_live) = pair(&inner, &alice);
+
+        let mut forged = connect(&inner);
+        let (pc_id, pc_pub) = {
+            let st = inner.lock();
+            (st.store.pc_id, st.store.public_sec1())
+        };
+        let (mut hs, hello) =
+            PhoneHandshake::start(&alice, Mode::Reconnect, pc_id, &pc_pub, None).unwrap();
+        write_frame(&mut forged.pipe, &hello).unwrap();
+        let challenge = recv(&mut forged.pipe, &mut forged.rd);
+        assert_ne!(challenge[0], T_REJECT, "the PC answers a forged HELLO with a CHALLENGE");
+        // The forged connection already holds a slot; the real session must still be running.
+        thread::sleep(Duration::from_millis(100));
+        ping_pong(&mut live, &mut s_live, 21);
+
+        let mut auth = hs.on_challenge(&challenge).unwrap();
+        let last = auth.len() - 1;
+        auth[last] ^= 1;
+        write_frame(&mut forged.pipe, &auth).unwrap();
+        assert_eq!(recv(&mut forged.pipe, &mut forged.rd), reject_payload(RejectReason::AuthFailed));
+        forged.thread.join().unwrap();
+
+        ping_pong(&mut live, &mut s_live, 22);
+        assert!(!log_has(&inner, "connected again"));
+        assert!(!log_has(&inner, "replaced by a newer connection"));
+        assert!(matches!(inner.snapshot().status, LinkStatus::Connected { .. }));
+        assert_eq!(inner.lock().slots.len(), 1);
+        write_frame(&mut live.pipe, &s_live.seal(&Msg::Bye(0))).unwrap();
+        live.thread.join().unwrap();
     }
 
     fn radio(address: &str) -> RadioInfo {

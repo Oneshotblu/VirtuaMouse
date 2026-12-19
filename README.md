@@ -31,6 +31,7 @@ and a second phone gets "busy" while one is connected.
   brings it back by itself, and starting the program again shows the running copy.
 - Quick launch panel: the buttons shown on the phone (programs, folders, key combinations) are chosen on the PC; the phone
   only keeps what the PC sent and never sees a file path.
+- **Get the Android app** button: the PC serves `VirtuaMouse.apk` (installed next to the app) on a temporary local web page behind a QR code, over the same Wi-Fi network or over a Wi-Fi network the PC creates itself, so the phone can install the app with no internet.
 - Settings are stored in `%APPDATA%\VirtuaMouse\`.
 
 ### Android app

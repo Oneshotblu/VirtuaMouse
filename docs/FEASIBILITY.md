@@ -29,7 +29,7 @@ BLE stays an option for a later version if battery life matters more than latenc
 
 - Phone sends at most 125 motion packets/s (8 ms), merging deltas in between.
 - Send only on change: no motion, no packets.
-- 2 s heartbeat (PING/PONG). The PC drops a silent link after 6 s and releases held buttons.
+- 1 s heartbeat (PING/PONG). The PC drops a silent link after 8 s and releases held buttons.
 - No scanning: the QR code carries the PC's Bluetooth address, so the phone connects directly.
 - Small frames (a few bytes + 16-byte GCM tag), one `send` per packet, no buffering delay.
 - PC side reads with a 250 ms timeout and injects with `SendInput` as soon as a frame arrives.
@@ -64,3 +64,19 @@ use only the local Bluetooth radio. Settings live in `%APPDATA%\VirtuaMouse\conf
 - Behavior with several Bluetooth adapters and when other apps hold an RFCOMM channel.
 - Battery drain on the phone during a long session.
 - Scroll/zoom feel and the 125 Hz cap on slow phones.
+
+## Downloading the Android app from the PC (no internet)
+
+Before installation the phone has no app able to receive a file over Bluetooth from a QR code, so
+this one-off step uses a temporary local HTTP server on the PC: random port, random token in the
+address, and the server stops when the panel closes or after 15 minutes. Two ways:
+
+- (a) Same Wi-Fi network, internet or not: the panel shows a QR code with the PC's LAN address.
+- (b) Temporary Wi-Fi network created by the PC (Wi-Fi Direct in "legacy" mode, random name and
+  password): a first QR code joins the network, a second one downloads the APK.
+
+The mouse itself keeps using Bluetooth only.
+
+Limits: the Windows firewall may ask for permission on first start; some phones with mobile data
+active try to use them on a network without internet (solution: switch mobile data off for a
+moment).

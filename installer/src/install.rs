@@ -38,6 +38,20 @@ pub fn run(version: &str, opts: &Options, progress: Progress) -> Result<PathBuf,
     let app_exe = dir.join(sys::EXE_NAME);
     fs::write(&app_exe, sys::payload()).map_err(|e| format!("Could not write {}: {e}", app_exe.display()))?;
 
+    if sys::has_apk() {
+        progress("Writing VirtuaMouse.apk…", 0.4);
+        let apk = dir.join(sys::APK_NAME);
+        fs::write(&apk, sys::apk_payload()).map_err(|e| format!("Could not write {}: {e}", apk.display()))?;
+    }
+
+    // Only with administrator rights; otherwise Windows asks the person when the app first listens.
+    if sys::is_elevated() {
+        progress("Allowing the Android app download on the local network…", 0.43);
+        if let Err(e) = sys::add_firewall_rule(&app_exe) {
+            progress(&format!("Firewall rule skipped: {e}"), 0.43);
+        }
+    }
+
     progress("Writing uninstall.exe…", 0.46);
     let uninstall_exe = dir.join(sys::UNINSTALL_EXE);
     let current = std::env::current_exe().map_err(|e| format!("Could not locate this installer: {e}"))?;
@@ -91,6 +105,9 @@ pub fn uninstall(remove_data: bool, progress: Progress) -> Result<PathBuf, Strin
     sys::remove_run_entry();
     sys::remove_uninstall_entry();
 
+    // The files below include VirtuaMouse.apk. The firewall rule needs administrator rights to go.
+    sys::remove_firewall_rule();
+
     progress("Removing files…", 0.6);
     if dir.exists() {
         for entry in fs::read_dir(&dir).map_err(|e| format!("Could not read {}: {e}", dir.display()))? {
@@ -136,6 +153,18 @@ pub fn dry_run(target: &Path, opts: &Options) -> Result<(), String> {
     let app_exe = target.join(sys::EXE_NAME);
     println!("  copy payload -> {}", app_exe.display());
     fs::write(&app_exe, sys::payload()).map_err(|e| format!("Could not write {}: {e}", app_exe.display()))?;
+
+    if sys::has_apk() {
+        let apk = target.join(sys::APK_NAME);
+        println!("  copy Android app ({} bytes) -> {}", sys::apk_payload().len(), apk.display());
+        fs::write(&apk, sys::apk_payload()).map_err(|e| format!("Could not write {}: {e}", apk.display()))?;
+    } else {
+        println!("  no Android APK embedded (VM_APK_PAYLOAD not set)");
+    }
+    println!(
+        "  firewall rule (inbound TCP, local subnet): {}",
+        if sys::is_elevated() { "would be added (running as administrator)" } else { "skipped (not administrator)" }
+    );
 
     let current = std::env::current_exe().map_err(|e| format!("Could not locate this installer: {e}"))?;
     let uninstall_exe = target.join(sys::UNINSTALL_EXE);

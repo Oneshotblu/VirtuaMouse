@@ -69,8 +69,15 @@ pub trait PcHooks: Sync {
     /// Is this phone id known with exactly this static key?
     fn check_reconnect(&self, phone_id: Uuid, phone_static: &[u8; 65]) -> bool;
 
-    /// Busy rule lives in the implementor.
+    /// Busy rule lives in the implementor. Runs BEFORE the phone proved who it is (HELLO only
+    /// names a phone id and a public key), so it must not touch a session that already exists:
+    /// that is [`PcHooks::authenticated`]'s job.
     fn begin_session(&self, phone_id: Uuid) -> Decision;
+
+    /// The phone proved it holds its key (AUTH verified, before any pairing approval). The place
+    /// to close an older connection of the same phone: an unauthenticated HELLO that merely names
+    /// an authorized phone must never end that phone's active session.
+    fn authenticated(&self, _phone_id: Uuid) {}
 
     /// Blocking user approval; `true` = allow the pairing.
     fn ask_user(&self, phone_name: &str, sas: &str, timeout: Duration) -> bool;
@@ -365,6 +372,7 @@ fn run<T: Transport>(
         send_reject(t, RejectReason::AuthFailed);
         return End::Ended(id, "AUTH failed, REJECT 5 sent".into());
     }
+    hooks.authenticated(id);
 
     // --- pairing approval -------------------------------------------------
     if !reconnect {

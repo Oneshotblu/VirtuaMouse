@@ -139,6 +139,7 @@ impl Backend for DemoBackend {
                 }
             }
             Command::SetTrayOnConnect(on) => demo.state.tray_on_connect = on,
+            Command::Log(text) => log(&mut demo.state, &text),
             Command::OpenLogFolder => log(&mut demo.state, "Demo mode: there is no log file"),
             Command::SetQuickSlot(index, mut slot) => {
                 let mut log_line = None;

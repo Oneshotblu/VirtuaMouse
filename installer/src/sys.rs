@@ -19,7 +19,10 @@ use windows::Win32::System::Registry::{
     RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ,
     REG_VALUE_TYPE,
 };
-use windows::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
+use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
+use windows::Win32::System::Threading::{
+    GetCurrentProcess, OpenProcess, OpenProcessToken, TerminateProcess, PROCESS_TERMINATE,
+};
 use windows::Win32::UI::Shell::{IShellLinkW, SHGetKnownFolderPath, FOLDERID_Desktop, KF_FLAG_DEFAULT};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetWindowThreadProcessId, PostMessageW, WM_CLOSE,
@@ -28,6 +31,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 pub const APP_NAME: &str = "VirtuaMouse";
 pub const EXE_NAME: &str = "VirtuaMouse.exe";
 pub const UNINSTALL_EXE: &str = "uninstall.exe";
+/// The Android app, installed next to the exe: the PC serves it to the phone (QR, no internet).
+pub const APK_NAME: &str = "VirtuaMouse.apk";
+/// Inbound firewall rule for the app's download page (only added when the installer is elevated).
+const FIREWALL_RULE: &str = "VirtuaMouse Android app download";
 pub const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\VirtuaMouse";
 pub const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 pub const RUN_VALUE: &str = APP_NAME;
@@ -45,6 +52,15 @@ pub fn payload() -> &'static [u8] {
 /// False when the installer was built without `VM_PAYLOAD`.
 pub fn has_payload() -> bool {
     env!("VM_HAS_PAYLOAD") == "1"
+}
+
+/// The embedded Android APK (empty when the installer was built without `VM_APK_PAYLOAD`).
+pub fn apk_payload() -> &'static [u8] {
+    include_bytes!(concat!(env!("OUT_DIR"), "/apk.bin"))
+}
+
+pub fn has_apk() -> bool {
+    env!("VM_HAS_APK") == "1"
 }
 
 pub fn version() -> &'static str {
@@ -336,7 +352,7 @@ pub fn remove_run_entry() {
 /// Write the HKCU Apps & features entry.
 pub fn register_uninstall(version: &str, dir: &Path, app_exe: &Path, uninstall_exe: &Path) -> Result<(), String> {
     let key = create_key(HKEY_CURRENT_USER, UNINSTALL_KEY)?;
-    let size_kb = ((payload().len() + std::fs::metadata(uninstall_exe).map(|m| m.len() as usize).unwrap_or(0))
+    let size_kb = ((payload().len() + apk_payload().len() + std::fs::metadata(uninstall_exe).map(|m| m.len() as usize).unwrap_or(0))
         / 1024) as u32;
     let result = (|| {
         set_string(key, "DisplayName", APP_NAME)?;
@@ -440,6 +456,65 @@ pub fn schedule_self_delete(exe: &Path, dir: &Path) {
         .arg(&script)
         .creation_flags(CREATE_NO_WINDOW)
         .spawn();
+}
+
+// ---------------------------------------------------------------------------
+// Firewall (administrator only)
+// ---------------------------------------------------------------------------
+
+/// True when this process runs with administrator rights (elevated token).
+pub fn is_elevated() -> bool {
+    // SAFETY: the token handle is opened for this process, read once into a correctly sized
+    // TOKEN_ELEVATION and closed before returning.
+    unsafe {
+        let mut token = Default::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+            return false;
+        }
+        let mut elevation = TOKEN_ELEVATION::default();
+        let mut returned = 0u32;
+        let ok = GetTokenInformation(
+            token,
+            TokenElevation,
+            Some(std::ptr::addr_of_mut!(elevation).cast()),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut returned,
+        )
+        .is_ok();
+        let _ = CloseHandle(token);
+        ok && elevation.TokenIsElevated != 0
+    }
+}
+
+/// `netsh advfirewall firewall <args>`, hidden. `args` is written exactly as in a console, so
+/// names and paths with spaces are quoted by the caller.
+fn netsh_firewall(args: &str) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    let netsh = env_path("SystemRoot").join("System32").join("netsh.exe");
+    let out = std::process::Command::new(netsh)
+        .raw_arg(format!("advfirewall firewall {args}"))
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("could not run netsh: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    }
+}
+
+/// Allow inbound TCP to `exe` from the local subnet only (the phone fetching the APK).
+pub fn add_firewall_rule(exe: &Path) -> Result<(), String> {
+    remove_firewall_rule(); // a reinstall must not pile up duplicates
+    netsh_firewall(&format!(
+        "add rule name=\"{FIREWALL_RULE}\" dir=in action=allow program=\"{}\" protocol=TCP remoteip=LocalSubnet enable=yes",
+        exe.display()
+    ))
+}
+
+/// Remove the rule (a no-op when it does not exist or the process is not elevated).
+pub fn remove_firewall_rule() {
+    let _ = netsh_firewall(&format!("delete rule name=\"{FIREWALL_RULE}\""));
 }
 
 /// A message box for the few failures that happen before the window exists.
