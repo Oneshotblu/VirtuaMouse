@@ -87,7 +87,7 @@ pub trait PcHooks: Sync {
 
     fn session_started(&self, phone_id: Uuid, phone_name: &str);
 
-    /// Only Move / Button / Scroll / Zoom / ReleaseAll are delivered.
+    /// Move / Button / Scroll / Zoom / ReleaseAll / Text / Key are delivered.
     fn input(&self, m: &Msg);
 
     /// An old phone app sent LINK_MODE (its connection type). The PC has no Wi-Fi Direct: the
@@ -452,7 +452,9 @@ fn run<T: Transport>(
                 | Msg::Button { .. }
                 | Msg::Scroll { .. }
                 | Msg::Zoom { .. }
-                | Msg::ReleaseAll)) => hooks.input(&m),
+                | Msg::ReleaseAll
+                | Msg::Text(_)
+                | Msg::Key { .. })) => hooks.input(&m),
                 Ok(m @ (Msg::QlLaunch { .. } | Msg::QlIconRequest { .. })) => {
                     hooks.quick_launch(id, &m)
                 }

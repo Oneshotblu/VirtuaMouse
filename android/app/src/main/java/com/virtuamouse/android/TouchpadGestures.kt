@@ -1,5 +1,6 @@
 package com.virtuamouse.android
 
+import kotlin.math.abs
 import kotlin.math.hypot
 
 /**
@@ -10,11 +11,14 @@ import kotlin.math.hypot
  * - a touch starting within [TAP_DRAG_GAP_MS] of a tap's lift, near it, holds the left button down (tap-drag)
  * - a finger resting still for [longPressMs] = one right click; its movement is then ignored
  *
- * Two/three-finger gestures live in the view; it calls [secondFinger] when another finger lands.
+ * The pointer starts moving after [moveSlopPx] (small, so the first movement is not lost); the touch still counts as a
+ * tap until it travels [slopPx]. Two/three-finger gestures live in the view; it calls [secondFinger] when another
+ * finger lands.
  */
 class TouchpadGestures(
     private val slopPx: Float,
     private val tapDragRadiusPx: Float,
+    private val moveSlopPx: Float = slopPx,
     private val tapMs: Long = TAP_MS,
     private val tapDragGapMs: Long = TAP_DRAG_GAP_MS,
     private val longPressMs: Long = LONG_PRESS_MS
@@ -78,9 +82,13 @@ class TouchpadGestures(
                 netY += dy
                 pendingX += dx
                 pendingY += dy
-                if (hypot(netX, netY) <= slopPx) return emptyList()
-                moved = true
-                state = State.DRAGGING
+                val net = hypot(netX, netY)
+                if (net <= moveSlopPx) return emptyList()
+                // Past the move threshold the pointer follows; only beyond the tap slop is it no longer a tap.
+                if (net > slopPx) {
+                    moved = true
+                    state = State.DRAGGING
+                }
                 val px = pendingX
                 val py = pendingY
                 pendingX = 0f
@@ -175,5 +183,46 @@ class TouchpadGestures(
         const val TAP_MS = 250L
         const val TAP_DRAG_GAP_MS = 400L
         const val LONG_PRESS_MS = 500L
+    }
+}
+
+/**
+ * Two fingers: zoom or scroll, decided once per gesture from the net change of the finger distance and the net
+ * movement of their midpoint since the fingers landed. A pinch (distance changes by at least [zoomStartPx] and by at
+ * least [ZOOM_RATIO] of the midpoint travel) wins as soon as it shows, so zoom is easy to enter; otherwise the midpoint
+ * travelling [scrollStartPx] means scroll. The decision never changes until the fingers lift. Pure JVM.
+ */
+class TwoFingerDecision(private val zoomStartPx: Float, private val scrollStartPx: Float) {
+
+    enum class Kind { UNDECIDED, ZOOM, SCROLL }
+
+    var kind = Kind.UNDECIDED
+        private set
+
+    /** Net change of the finger distance since the start; at the moment of a zoom decision it is the first zoom amount. */
+    var spanChange = 0f
+        private set
+
+    private var netX = 0f
+    private var netY = 0f
+
+    /** Feeds one move (change of the span, movement of the midpoint); returns the decision so far. */
+    fun update(dSpan: Float, dx: Float, dy: Float): Kind {
+        if (kind != Kind.UNDECIDED) return kind
+        spanChange += dSpan
+        netX += dx
+        netY += dy
+        val travel = hypot(netX, netY)
+        val span = abs(spanChange)
+        kind = when {
+            span >= zoomStartPx && span >= ZOOM_RATIO * travel -> Kind.ZOOM
+            travel >= scrollStartPx -> Kind.SCROLL
+            else -> Kind.UNDECIDED
+        }
+        return kind
+    }
+
+    companion object {
+        const val ZOOM_RATIO = 0.6f
     }
 }

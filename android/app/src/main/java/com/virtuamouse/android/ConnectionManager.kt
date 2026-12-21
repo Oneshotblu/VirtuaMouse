@@ -492,6 +492,36 @@ class ConnectionManager private constructor(context: Context) {
         sendInput(Protocol.scroll(vertical, horizontal))
     }
 
+    /** Types [text] on the PC (Unicode, independent of the PC keyboard layout), in pieces of at most [Protocol.MAX_TEXT_BYTES] bytes.
+     *  A piece never splits a character (surrogate pairs included). Nothing is sent while the link is down. */
+    fun sendText(text: String) {
+        if (!active || text.isEmpty()) return
+        pacer.flush()
+        var start = 0
+        var bytes = 0
+        var i = 0
+        while (i < text.length) {
+            val cp = text.codePointAt(i)
+            val n = Character.charCount(cp)
+            val size = when { cp < 0x80 -> 1; cp < 0x800 -> 2; cp < 0x10000 -> 3; else -> 4 }
+            if (bytes + size > Protocol.MAX_TEXT_BYTES) {
+                sendInput(Protocol.text(text.substring(start, i).toByteArray(Charsets.UTF_8)))
+                start = i
+                bytes = 0
+            }
+            bytes += size
+            i += n
+        }
+        sendInput(Protocol.text(text.substring(start).toByteArray(Charsets.UTF_8)))
+    }
+
+    /** Presses one key with modifiers ([Protocol.MOD_CTRL] etc.); [vk] is a Windows virtual-key code. */
+    fun sendKey(mods: Int, vk: Int) {
+        if (!active || vk !in 1..255) return
+        pacer.flush()
+        sendInput(Protocol.key(mods, vk))
+    }
+
     /** Asks the PC for one fixed window action ([Protocol.WINDOW_MINIMIZE]); nothing else is ever sent for it. */
     fun sendWindowAction(action: Int) {
         pacer.flush()

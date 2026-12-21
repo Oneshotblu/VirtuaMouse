@@ -28,6 +28,10 @@ pub enum InjectedEvent {
     ReleaseAll,
     /// Una combinazione di tasti (Quick launch).
     Keys,
+    /// Testo digitato (TEXT).
+    Text,
+    /// Un tasto con modificatori (KEY).
+    Key { mods: u8, vk: u8 },
 }
 
 /// Inietta movimenti, pulsanti, rotella e zoom. `Send + Sync`: lo stato dei tasti premuti
@@ -217,6 +221,27 @@ impl Injector {
         crate::keys::send_combo(&keys)
     }
 
+    /// Testo UTF-8 dal telefono (TEXT): un solo `SendInput`, stesso lock degli eventi del mouse.
+    pub fn text(&self, text: &str) {
+        let _g = self.lock();
+        self.record(InjectedEvent::Text);
+        if self.dry_run {
+            return;
+        }
+        let _ = crate::keys::send_text(text);
+    }
+
+    /// Un tasto con modificatori dal telefono (KEY): un solo `SendInput`, stesso lock.
+    pub fn key(&self, mods: u8, vk: u8) -> Result<(), String> {
+        let keys = crate::keys::vk_combo(mods, vk);
+        let _g = self.lock();
+        self.record(InjectedEvent::Key { mods, vk });
+        if self.dry_run {
+            return Ok(());
+        }
+        crate::keys::send_combo(&keys)
+    }
+
     /// Rilascia tutti i pulsanti tenuti premuti (e Ctrl, se rimasto giu').
     pub fn release_all(&self) {
         let mut g = self.lock();
@@ -304,6 +329,14 @@ mod tests {
         assert!(inj.key_combo(&["Ctrl", "Nope"]).is_err());
         assert!(inj.key_combo(&["Ctrl", "C"]).is_ok());
         assert_eq!(inj.recorded().last().map(|(_, e)| *e), Some(InjectedEvent::Keys));
+
+        inj.text("ciao");
+        assert_eq!(inj.recorded().last().map(|(_, e)| *e), Some(InjectedEvent::Text));
+        assert!(inj.key(1, 0x43).is_ok());
+        assert_eq!(
+            inj.recorded().last().map(|(_, e)| *e),
+            Some(InjectedEvent::Key { mods: 1, vk: 0x43 })
+        );
     }
 
     #[test]

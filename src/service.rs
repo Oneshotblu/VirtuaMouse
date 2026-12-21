@@ -49,6 +49,9 @@ const ACCEPT_GIVE_UP: u32 = 10;
 /// While more input than this is queued for the injector, consecutive MOVEs are merged so a
 /// stuck `SendInput` cannot build up unbounded cursor lag.
 const COALESCE_ABOVE: usize = 32;
+/// Queued input jobs above which new MOVE/WHEEL/ZOOM are dropped (a stuck injector must not grow
+/// the queue forever); BUTTON, keys and RELEASE_ALL always get in.
+const MAX_BACKLOG: usize = 2048;
 /// Longest a `release_buttons` waits for the injector thread to confirm.
 const RELEASE_WAIT: Duration = Duration::from_millis(250);
 const MAX_LOG: usize = 200;
@@ -394,6 +397,10 @@ enum InputJob {
     ReleaseAll(Option<mpsc::Sender<()>>),
     /// Quick launch key combo (names of TASK-21); the result goes back through the sender.
     Keys(Vec<String>, mpsc::Sender<Result<(), String>>),
+    /// Text typed from the phone, in order with the mouse events.
+    Text(String),
+    /// One key press from the phone, in order with the mouse events.
+    Key { mods: u8, vk: u8 },
 }
 
 /// Work for the Quick launch thread: running a program can take a while, never on the session path.
@@ -414,6 +421,14 @@ struct InputQueue {
 impl InputQueue {
     /// `false` if the injector thread is gone.
     fn send(&self, job: InputJob) -> bool {
+        // Queue full (injector stuck): drop the continuous input, never a button, key combo or release.
+        let droppable = matches!(
+            job,
+            InputJob::Move { .. } | InputJob::Wheel(_) | InputJob::HWheel(_) | InputJob::Zoom(_)
+        );
+        if droppable && self.backlog.load(Ordering::Relaxed) >= MAX_BACKLOG {
+            return true;
+        }
         self.backlog.fetch_add(1, Ordering::Relaxed);
         let ok = self.tx.send(job).is_ok();
         if !ok {
@@ -489,6 +504,10 @@ fn input_worker(inj: Arc<Injector>, rx: mpsc::Receiver<InputJob>, backlog: Arc<A
             InputJob::Keys(keys, done) => {
                 let refs: Vec<&str> = keys.iter().map(String::as_str).collect();
                 let _ = done.send(inj.key_combo(&refs));
+            }
+            InputJob::Text(ref text) => inj.text(text),
+            InputJob::Key { mods, vk } => {
+                let _ = inj.key(mods, vk);
             }
         }));
     }
@@ -1446,6 +1465,12 @@ impl PcHooks for Inner {
                 Msg::ReleaseAll => {
                     q.send(InputJob::ReleaseAll(None));
                 }
+                Msg::Text(ref text) => {
+                    q.send(InputJob::Text(text.clone()));
+                }
+                Msg::Key { mods, vk } => {
+                    q.send(InputJob::Key { mods, vk });
+                }
                 _ => {}
             }
         }
@@ -2091,6 +2116,32 @@ mod tests {
         assert!(snap.log.len() <= MAX_LOG);
     }
 
+    /// TEXT and KEY go through the same ordered injector queue as the mouse.
+    #[test]
+    fn text_and_key_follow_button_order() {
+        use vm_platform::InjectedEvent as Ev;
+        let inner = make_inner_recording();
+        let alice = phone("Alice's phone");
+        let (mut c, mut s) = pair(&inner, &alice);
+        let inj = inner.injector.as_ref().unwrap();
+
+        write_frame(&mut c.pipe, &s.seal(&Msg::Button { button: MouseButton::Left, down: true })).unwrap();
+        write_frame(&mut c.pipe, &s.seal(&Msg::Text("Ciao".into()))).unwrap();
+        write_frame(&mut c.pipe, &s.seal(&Msg::Button { button: MouseButton::Left, down: false })).unwrap();
+        write_frame(&mut c.pipe, &s.seal(&Msg::Key { mods: 0, vk: 0x41 })).unwrap();
+        wait_for(|| (inj.recorded().len() >= 4).then_some(()));
+        let events: Vec<_> = inj.recorded().into_iter().map(|(_, e)| e).collect();
+        assert_eq!(
+            &events[events.len() - 4..],
+            &[
+                Ev::Button { button: MouseButton::Left.as_u8(), down: true },
+                Ev::Text,
+                Ev::Button { button: MouseButton::Left.as_u8(), down: false },
+                Ev::Key { mods: 0, vk: 0x41 },
+            ]
+        );
+    }
+
     /// Phone side: send input number `i` and remember what the PC must inject and when it was sent.
     fn send_input(
         c: &mut Conn,
@@ -2639,6 +2690,29 @@ mod tests {
         // Every line starts with a date and time.
         assert!(text.lines().all(|l| l.len() > 24 && &l[4..5] == "-" && &l[13..14] == ":"), "{text}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A full queue drops MOVE/WHEEL/ZOOM, but a button, a key combo and RELEASE_ALL always get in.
+    #[test]
+    fn full_input_queue_drops_only_continuous_input() {
+        let (tx, rx) = mpsc::channel();
+        let backlog = Arc::new(AtomicUsize::new(MAX_BACKLOG));
+        let q = InputQueue { tx, backlog: Arc::clone(&backlog) };
+        assert!(q.send(InputJob::Move { dx: 1, dy: 1 }));
+        assert!(q.send(InputJob::Wheel(1)));
+        assert!(q.send(InputJob::HWheel(1)));
+        assert!(q.send(InputJob::Zoom(1)));
+        assert!(rx.try_recv().is_err(), "nothing queued while full");
+        assert!(q.send(InputJob::Button { button: 0, down: false }));
+        assert!(q.send(InputJob::ReleaseAll(None)));
+        let (done, _) = mpsc::channel();
+        assert!(q.send(InputJob::Keys(vec!["a".into()], done)));
+        assert!(q.send(InputJob::Text("ciao".into())));
+        assert!(q.send(InputJob::Key { mods: 0, vk: 0x41 }));
+        assert_eq!(rx.try_iter().count(), 5);
+        backlog.store(0, Ordering::Relaxed);
+        assert!(q.send(InputJob::Move { dx: 1, dy: 1 }));
+        assert!(rx.try_recv().is_ok(), "accepted again once there is room");
     }
 
     /// When the injector is far behind, waiting MOVEs are merged; nothing else is reordered.

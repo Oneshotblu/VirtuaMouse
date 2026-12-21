@@ -56,6 +56,14 @@ class WheelView(context: Context) : View(context) {
     private var pressed = false
     private var lastTouchY = 0f
 
+    /** Lit by a touchpad gesture (three-finger tap): looks like a manual press, sends nothing by itself. */
+    var lit = false
+        set(value) {
+            if (field == value) return
+            field = value
+            invalidate()
+        }
+
     private val holdTick = Runnable {
         dispatch(logic.tick(android.os.SystemClock.uptimeMillis()))
     }
@@ -72,9 +80,10 @@ class WheelView(context: Context) : View(context) {
         val inset = 2f * density
         val radius = 14f * density
         rect.set(inset, inset, width - inset, height - inset)
-        fillPaint.color = ContextCompat.getColor(context, if (pressed) R.color.vm_accent else R.color.vm_surface)
+        val down = pressed || lit
+        fillPaint.color = ContextCompat.getColor(context, if (down) R.color.vm_accent else R.color.vm_surface)
         canvas.drawRoundRect(rect, radius, radius, fillPaint)
-        if (!pressed) canvas.drawRoundRect(rect, radius, radius, strokePaint)
+        if (!down) canvas.drawRoundRect(rect, radius, radius, strokePaint)
 
         clip.reset()
         clip.addRoundRect(rect, radius, radius, Path.Direction.CW)
@@ -82,7 +91,7 @@ class WheelView(context: Context) : View(context) {
         canvas.clipPath(clip)
         ridgePaint.color = ContextCompat.getColor(
             context,
-            if (pressed) R.color.vm_bg else R.color.vm_surface_high
+            if (down) R.color.vm_bg else R.color.vm_surface_high
         )
         val step = 9f * density
         val shift = ((ridgeOffset % step) + step) % step

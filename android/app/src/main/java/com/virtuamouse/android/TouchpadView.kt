@@ -12,7 +12,6 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import androidx.core.content.ContextCompat
-import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.min
 
@@ -22,8 +21,10 @@ import kotlin.math.min
  * - one finger moves the pointer (historical samples included, mild acceleration)
  * - tap = left click, tap then a held second tap = drag, hold = right click
  * - two-finger tap = right click, three-finger tap = middle click
- * - two-finger drag scrolls (natural direction), pinch zooms
+ * - two-finger drag scrolls (natural direction), pinch zooms (decided once per gesture, see [TwoFingerDecision])
  * - touches starting inside a 12 dp border are treated as palm/edge and ignored
+ * - blue border around the work area, a blue circle under every finger, a small "Zoom" tag while pinching
+ * - every click a gesture makes is reported to [onButtonLit], so the button strip lights up as if pressed
  *
  * One-finger logic lives in [TouchpadGestures]; this view only feeds it and turns its actions into
  * sink calls, so a held button is released on cancel, pause, drawer open and link loss.
@@ -45,6 +46,12 @@ class TouchpadView(context: Context) : View(context) {
 
     var sink: Sink? = null
 
+    /** A gesture lit ([on] = true) or released a mouse button ([Protocol.BUTTON_LEFT] ...): the strip shows it as pressed. */
+    var onButtonLit: ((button: Int, on: Boolean) -> Unit)? = null
+
+    /** Pointer speed multiplier (Settings > Touchpad speed, 0.5..2). */
+    var speed = 1f
+
     /** True while the quick launch drawer is open: touches are swallowed and nothing is sent. */
     var inputBlocked = false
         set(value) {
@@ -55,16 +62,39 @@ class TouchpadView(context: Context) : View(context) {
     private val density = resources.displayMetrics.density
     private val slop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
     private val borderPx = 12f * density
-    private val gestures = TouchpadGestures(slopPx = slop, tapDragRadiusPx = 60f * density)
+    private val gestures = TouchpadGestures(
+        slopPx = slop,
+        tapDragRadiusPx = 60f * density,
+        moveSlopPx = min(MOVE_SLOP_DP * density, slop)
+    )
 
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = ContextCompat.getColor(context, R.color.vm_surface)
         style = Paint.Style.FILL
     }
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = ContextCompat.getColor(context, R.color.vm_surface_high)
+        color = ContextCompat.getColor(context, R.color.vm_accent)
         style = Paint.Style.STROKE
-        strokeWidth = 1.5f * density
+        strokeWidth = 2f * density
+    }
+    private val dotFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = ContextCompat.getColor(context, R.color.vm_accent)
+        style = Paint.Style.FILL
+    }
+    private val dotStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = ContextCompat.getColor(context, R.color.vm_accent)
+        style = Paint.Style.STROKE
+        strokeWidth = 2f * density
+    }
+    private val tagFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = ContextCompat.getColor(context, R.color.vm_surface_high)
+        style = Paint.Style.FILL
+    }
+    private val tagTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = ContextCompat.getColor(context, R.color.vm_text)
+        textSize = 12f * density
+        textAlign = Paint.Align.CENTER
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
     }
     private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = ContextCompat.getColor(context, R.color.vm_grid)
@@ -97,7 +127,7 @@ class TouchpadView(context: Context) : View(context) {
     private var lastCx = 0f
     private var lastCy = 0f
     private var lastSpan = 0f
-    private var multiTravel = 0f
+    private var twoFinger = newDecision()
     private var gesture = MODE_NONE
     private var zoomAcc = 0f
     private var scrollAccV = 0f
@@ -105,6 +135,21 @@ class TouchpadView(context: Context) : View(context) {
 
     private val longPressTick = Runnable {
         dispatch(gestures.tick(SystemClock.uptimeMillis()))
+    }
+
+    /** A finger on the pad: where it is now, and (once lifted) when, so the circle can fade out. */
+    private class Dot(var x: Float, var y: Float, var releasedAt: Long = 0L)
+
+    private val dots = HashMap<Int, Dot>()
+    private val fading = ArrayList<Dot>()
+
+    private val held = BooleanArray(BUTTONS)
+    private val flashing = BooleanArray(BUTTONS)
+    private val flashEnd = Array(BUTTONS) { button ->
+        Runnable {
+            flashing[button] = false
+            notifyLit(button)
+        }
     }
 
     init {
@@ -140,15 +185,65 @@ class TouchpadView(context: Context) : View(context) {
 
         canvas.drawText("drag to move  ·  tap = left  ·  tap then hold-drag = drag", width / 2f, height / 2f - 8f * density, hintPaint)
         canvas.drawText("hold = right  ·  2 fingers = scroll / right  ·  3 = middle  ·  pinch = zoom", width / 2f, height / 2f + 12f * density, hintPaint)
+
+        drawDots(canvas)
+        if (mode == MODE_MULTI && gesture == MODE_ZOOM) drawZoomTag(canvas)
+    }
+
+    private fun drawDots(canvas: Canvas) {
+        val radius = DOT_RADIUS_DP * density
+        for (dot in dots.values) drawDot(canvas, dot, radius, 1f)
+        if (fading.isEmpty()) return
+        val now = SystemClock.uptimeMillis()
+        val it = fading.iterator()
+        while (it.hasNext()) {
+            val dot = it.next()
+            val left = 1f - (now - dot.releasedAt) / FADE_MS.toFloat()
+            if (left <= 0f) it.remove() else drawDot(canvas, dot, radius, left)
+        }
+        if (fading.isNotEmpty()) postInvalidateOnAnimation()
+    }
+
+    private fun drawDot(canvas: Canvas, dot: Dot, radius: Float, fade: Float) {
+        dotFillPaint.alpha = (DOT_FILL_ALPHA * fade).toInt()
+        dotStrokePaint.alpha = (255 * fade).toInt()
+        canvas.drawCircle(dot.x, dot.y, radius, dotFillPaint)
+        canvas.drawCircle(dot.x, dot.y, radius, dotStrokePaint)
+    }
+
+    /** "Zoom" next to the middle of the two fingers, kept inside the pad. */
+    private fun drawZoomTag(canvas: Canvas) {
+        val halfW = 28f * density
+        val halfH = 12f * density
+        val cx = lastCx.coerceIn(halfW + 4f * density, width - halfW - 4f * density)
+        val cy = (lastCy - 48f * density).coerceIn(halfH + 4f * density, height - halfH - 4f * density)
+        rect.set(cx - halfW, cy - halfH, cx + halfW, cy + halfH)
+        canvas.drawRoundRect(rect, halfH, halfH, tagFillPaint)
+        canvas.drawRoundRect(rect, halfH, halfH, dotStrokePaint.apply { alpha = 255 })
+        canvas.drawText("Zoom", cx, cy + 4.5f * density, tagTextPaint)
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (inputBlocked) return true
         when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> startGesture(event)
-            MotionEvent.ACTION_POINTER_DOWN -> addPointer(event)
-            MotionEvent.ACTION_MOVE -> onMove(event)
-            MotionEvent.ACTION_POINTER_UP -> removePointer(event)
+            MotionEvent.ACTION_DOWN -> {
+                // Full sensor rate instead of one batch per frame: the first movement is not held back.
+                requestUnbufferedDispatch(event)
+                trackDots(event)
+                startGesture(event)
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                trackDots(event)
+                addPointer(event)
+            }
+            MotionEvent.ACTION_MOVE -> {
+                trackDots(event)
+                onMove(event)
+            }
+            MotionEvent.ACTION_POINTER_UP -> {
+                releaseDot(event.getPointerId(event.actionIndex))
+                removePointer(event)
+            }
             MotionEvent.ACTION_UP -> {
                 dispatch(gestures.up(event.eventTime, event.x, event.y))
                 val elapsed = event.eventTime - downAt
@@ -156,10 +251,12 @@ class TouchpadView(context: Context) : View(context) {
                     when (maxPointers) {
                         2 -> {
                             performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                            flash(Protocol.BUTTON_RIGHT)
                             sink?.rightClick()
                         }
                         3 -> {
                             performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                            flash(Protocol.BUTTON_MIDDLE)
                             sink?.middleClick()
                         }
                     }
@@ -174,6 +271,19 @@ class TouchpadView(context: Context) : View(context) {
     override fun performClick(): Boolean {
         super.performClick()
         return true
+    }
+
+    override fun onDetachedFromWindow() {
+        removeCallbacks(longPressTick)
+        for (button in 0 until BUTTONS) {
+            removeCallbacks(flashEnd[button])
+            held[button] = false
+            flashing[button] = false
+            notifyLit(button)
+        }
+        dots.clear()
+        fading.clear()
+        super.onDetachedFromWindow()
     }
 
     /** Releases a button held by a tap-drag (pause, drawer open, link loss). */
@@ -195,7 +305,6 @@ class TouchpadView(context: Context) : View(context) {
         multiMoved = false
         moveAccX = 0f
         moveAccY = 0f
-        multiTravel = 0f
         gesture = MODE_NONE
         zoomAcc = 0f
         scrollAccV = 0f
@@ -235,8 +344,11 @@ class TouchpadView(context: Context) : View(context) {
                 dispatch(gestures.secondFinger())
             }
             mode = MODE_MULTI
-            gesture = MODE_NONE
-            multiTravel = 0f
+            // A third finger landing during a pinch or a scroll does not reopen the decision.
+            if (!wasMulti) {
+                gesture = MODE_NONE
+                twoFinger = newDecision()
+            }
             zoomAcc = 0f
             scrollAccV = 0f
             scrollAccH = 0f
@@ -263,23 +375,33 @@ class TouchpadView(context: Context) : View(context) {
             val dx = cx - lastCx
             val dy = cy - lastCy
             val dSpan = currentSpan - lastSpan
-            multiTravel += hypot(dx, dy)
 
+            var justZoom = false
             if (gesture == MODE_NONE) {
-                if (abs(dSpan) > slop * 1.2f) {
-                    gesture = MODE_ZOOM
-                    multiTap = false
-                    multiMoved = true
-                } else if (multiTravel > slop) {
-                    gesture = MODE_SCROLL
-                    multiTap = false
-                    multiMoved = true
+                when (twoFinger.update(dSpan, dx, dy)) {
+                    TwoFingerDecision.Kind.ZOOM -> {
+                        gesture = MODE_ZOOM
+                        multiTap = false
+                        multiMoved = true
+                        justZoom = true
+                        // Everything the fingers spread so far counts, so the first notch comes at once.
+                        zoomAcc += twoFinger.spanChange / (24f * density) * NOTCH
+                        emitZoom()
+                    }
+                    TwoFingerDecision.Kind.SCROLL -> {
+                        gesture = MODE_SCROLL
+                        multiTap = false
+                        multiMoved = true
+                    }
+                    else -> Unit
                 }
             }
 
             if (gesture == MODE_ZOOM) {
-                zoomAcc += dSpan / (24f * density) * NOTCH
-                emitZoom()
+                if (!justZoom) {
+                    zoomAcc += dSpan / (24f * density) * NOTCH
+                    emitZoom()
+                }
             } else if (gesture == MODE_SCROLL) {
                 // Natural direction (content follows the fingers): fingers down = scroll up,
                 // fingers right = scroll left.
@@ -314,14 +436,11 @@ class TouchpadView(context: Context) : View(context) {
             gesture = MODE_NONE
             lastX = event.getX(index)
             lastY = event.getY(index)
-            multiTravel = 0f
             gestures.resumeSingle()
         } else {
             lastCx = centroidX(event)
             lastCy = centroidY(event)
             lastSpan = span(event)
-            multiTravel = 0f
-            gesture = MODE_NONE
         }
     }
 
@@ -339,11 +458,21 @@ class TouchpadView(context: Context) : View(context) {
                 is TouchpadGestures.Action.Move -> emitMove(action.dx, action.dy)
                 is TouchpadGestures.Action.LeftClick -> {
                     performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                    flash(Protocol.BUTTON_LEFT)
                     sink?.leftClick()
                 }
-                is TouchpadGestures.Action.LeftDown -> sink?.leftDown()
-                is TouchpadGestures.Action.LeftUp -> sink?.leftUp()
-                is TouchpadGestures.Action.RightClick -> sink?.rightClick()
+                is TouchpadGestures.Action.LeftDown -> {
+                    hold(Protocol.BUTTON_LEFT, true)
+                    sink?.leftDown()
+                }
+                is TouchpadGestures.Action.LeftUp -> {
+                    hold(Protocol.BUTTON_LEFT, false)
+                    sink?.leftUp()
+                }
+                is TouchpadGestures.Action.RightClick -> {
+                    flash(Protocol.BUTTON_RIGHT)
+                    sink?.rightClick()
+                }
                 is TouchpadGestures.Action.HapticTick ->
                     performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
             }
@@ -353,8 +482,8 @@ class TouchpadView(context: Context) : View(context) {
     private fun emitMove(dx: Float, dy: Float) {
         val distance = hypot(dx, dy)
         if (distance < 0.01f) return
-        val speed = (distance / (18f * density)).coerceIn(0f, 1f)
-        val gain = BASE_GAIN * (1f + ACCELERATION * speed)
+        val quick = (distance / (18f * density)).coerceIn(0f, 1f) // 0..1: how fast this sample moved
+        val gain = BASE_GAIN * speed * (1f + ACCELERATION * quick)
         moveAccX += dx * gain
         moveAccY += dy * gain
         val ix = moveAccX.toInt()
@@ -392,7 +521,7 @@ class TouchpadView(context: Context) : View(context) {
         maxPointers = 0
         multiTap = false
         multiMoved = false
-        multiTravel = 0f
+        releaseAllDots()
         zoomAcc = 0f
         scrollAccV = 0f
         scrollAccH = 0f
@@ -400,6 +529,52 @@ class TouchpadView(context: Context) : View(context) {
     }
 
     // ------------------------------------------------------------------ helpers
+
+    private fun newDecision() = TwoFingerDecision(zoomStartPx = slop * 0.5f, scrollStartPx = slop)
+
+    /** Follows every finger on the pad (border and palm contacts too) so each gets its circle. */
+    private fun trackDots(event: MotionEvent) {
+        for (i in 0 until event.pointerCount) {
+            val id = event.getPointerId(i)
+            val dot = dots[id]
+            if (dot == null) dots[id] = Dot(event.getX(i), event.getY(i))
+            else {
+                dot.x = event.getX(i)
+                dot.y = event.getY(i)
+            }
+        }
+        invalidate()
+    }
+
+    private fun releaseDot(id: Int) {
+        val dot = dots.remove(id) ?: return
+        dot.releasedAt = SystemClock.uptimeMillis()
+        fading.add(dot)
+        invalidate()
+    }
+
+    private fun releaseAllDots() {
+        for (id in dots.keys.toList()) releaseDot(id)
+        invalidate()
+    }
+
+    private fun notifyLit(button: Int) {
+        onButtonLit?.invoke(button, held[button] || flashing[button])
+    }
+
+    /** The button looks pressed for a moment ([FLASH_MS]): a tap, a long press, a two or three finger tap. */
+    private fun flash(button: Int) {
+        flashing[button] = true
+        notifyLit(button)
+        removeCallbacks(flashEnd[button])
+        postDelayed(flashEnd[button], FLASH_MS)
+    }
+
+    /** The button looks pressed as long as a gesture holds it (tap-drag). */
+    private fun hold(button: Int, on: Boolean) {
+        held[button] = on
+        notifyLit(button)
+    }
 
     private fun inBorder(x: Float, y: Float): Boolean {
         if (width <= 0 || height <= 0) return false
@@ -458,9 +633,14 @@ class TouchpadView(context: Context) : View(context) {
         private const val MODE_SCROLL = 4
         private const val MODE_ZOOM = 5
 
-        private const val TAP_MS = 180L
-        private const val BASE_GAIN = 1.6f
-        private const val ACCELERATION = 0.32f
+        private const val BUTTONS = 3
+        private const val MOVE_SLOP_DP = 3f
+        private const val DOT_RADIUS_DP = 22f
+        private const val DOT_FILL_ALPHA = 38 // about 15 %
+        private const val FADE_MS = 150L
+        private const val FLASH_MS = 120L
+        private const val BASE_GAIN = 2.0f
+        private const val ACCELERATION = 0.5f
         private const val NOTCH = 120f
         private const val NOTCH_UNITS = 120
     }

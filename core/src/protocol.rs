@@ -42,6 +42,10 @@ pub const OP_BUTTON: u8 = 0x21;
 pub const OP_SCROLL: u8 = 0x22;
 pub const OP_ZOOM: u8 = 0x23;
 pub const OP_RELEASE_ALL: u8 = 0x24;
+/// v1.4, phone -> PC: UTF-8 text to type (1..=512 bytes, the rest of the payload).
+pub const OP_TEXT: u8 = 0x25;
+/// v1.4, phone -> PC: one key press with modifiers.
+pub const OP_KEY: u8 = 0x26;
 pub const OP_PING: u8 = 0x30;
 pub const OP_PONG: u8 = 0x31;
 pub const OP_BYE: u8 = 0x32;
@@ -173,6 +177,15 @@ pub const QL_LABEL_MAX: usize = 24;
 pub const QL_MSG_MAX: usize = 80;
 /// Most icon bytes in one QL_ICON frame.
 pub const QL_ICON_CHUNK: usize = 900;
+
+/// Longest TEXT message, in UTF-8 bytes.
+pub const TEXT_MAX: usize = 512;
+
+/// KEY modifier bits.
+pub const KEY_MOD_CTRL: u8 = 1;
+pub const KEY_MOD_SHIFT: u8 = 2;
+pub const KEY_MOD_ALT: u8 = 4;
+pub const KEY_MOD_WIN: u8 = 8;
 
 /// Quick launch slot kinds in QL_CONFIG.
 pub const QL_KIND_EMPTY: u8 = 0;
@@ -680,6 +693,10 @@ pub enum Msg {
     Scroll { v: i16, h: i16 },
     Zoom { delta: i16 },
     ReleaseAll,
+    /// v1.4, phone -> PC: text to type (`TEXT_MAX` UTF-8 bytes at most).
+    Text(String),
+    /// v1.4, phone -> PC: one key press; `mods` is a mask of `KEY_MOD_*`.
+    Key { mods: u8, vk: u8 },
     Ping(u64),
     Pong(u64),
     Bye(u8),
@@ -741,6 +758,14 @@ impl Msg {
                 out
             }
             Msg::ReleaseAll => vec![OP_RELEASE_ALL],
+            Msg::Text(ref text) => {
+                let text = truncate_utf8(text, TEXT_MAX);
+                let mut out = Vec::with_capacity(1 + text.len());
+                out.push(OP_TEXT);
+                out.extend_from_slice(text.as_bytes());
+                out
+            }
+            Msg::Key { mods, vk } => vec![OP_KEY, mods, vk],
             Msg::Ping(t) => {
                 let mut out = Vec::with_capacity(9);
                 out.push(OP_PING);
@@ -868,6 +893,24 @@ impl Msg {
             OP_RELEASE_ALL => {
                 exact(1)?;
                 Msg::ReleaseAll
+            }
+            OP_TEXT => {
+                if b.len() < 2 || b.len() > 1 + TEXT_MAX {
+                    return Err(ProtoError::BadLength);
+                }
+                Msg::Text(
+                    std::str::from_utf8(&b[1..])
+                        .map_err(|_| ProtoError::BadValue)?
+                        .to_string(),
+                )
+            }
+            OP_KEY => {
+                exact(3)?;
+                if b[1] & !(KEY_MOD_CTRL | KEY_MOD_SHIFT | KEY_MOD_ALT | KEY_MOD_WIN) != 0 || b[2] == 0
+                {
+                    return Err(ProtoError::BadValue);
+                }
+                Msg::Key { mods: b[1], vk: b[2] }
             }
             OP_PING => {
                 exact(9)?;
@@ -1213,4 +1256,40 @@ pub fn qr_uri(
         BASE64_URL_SAFE_NO_PAD.encode(t.token),
         t.expires_at()
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_and_key_roundtrip() {
+        for m in [
+            Msg::Text("Ciao, mondo! è\n".to_string()),
+            Msg::Text("a".repeat(TEXT_MAX)),
+            Msg::Key { mods: 0, vk: 0x41 },
+            Msg::Key { mods: KEY_MOD_CTRL | KEY_MOD_SHIFT | KEY_MOD_ALT | KEY_MOD_WIN, vk: 0x7B },
+        ] {
+            assert_eq!(Msg::decode(&m.encode()).unwrap(), m);
+        }
+        assert_eq!(Msg::Text("hi".into()).encode(), vec![OP_TEXT, b'h', b'i']);
+        assert_eq!(Msg::Key { mods: 1, vk: 0x43 }.encode(), vec![OP_KEY, 1, 0x43]);
+    }
+
+    #[test]
+    fn text_and_key_reject_bad_payloads() {
+        // TEXT: empty, too long, invalid UTF-8.
+        assert_eq!(Msg::decode(&[OP_TEXT]), Err(ProtoError::BadLength));
+        let mut long = vec![OP_TEXT];
+        long.extend(std::iter::repeat_n(b'a', TEXT_MAX + 1));
+        assert_eq!(Msg::decode(&long), Err(ProtoError::BadLength));
+        assert_eq!(Msg::decode(&[OP_TEXT, 0xFF, 0xFE]), Err(ProtoError::BadValue));
+
+        // KEY: wrong length, unknown modifier bits, vk 0.
+        assert_eq!(Msg::decode(&[OP_KEY, 0]), Err(ProtoError::BadLength));
+        assert_eq!(Msg::decode(&[OP_KEY, 0, 0x41, 0]), Err(ProtoError::BadLength));
+        assert_eq!(Msg::decode(&[OP_KEY, 0x10, 0x41]), Err(ProtoError::BadValue));
+        assert_eq!(Msg::decode(&[OP_KEY, 0x01, 0x00]), Err(ProtoError::BadValue));
+        assert_eq!(Msg::decode(&[OP_KEY, 0x0F, 0x41]), Ok(Msg::Key { mods: 0x0F, vk: 0x41 }));
+    }
 }

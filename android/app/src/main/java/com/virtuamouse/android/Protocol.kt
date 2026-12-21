@@ -50,6 +50,13 @@ object Protocol {
     const val OP_SCROLL = 0x22
     const val OP_ZOOM = 0x23
     const val OP_RELEASE_ALL = 0x24
+    const val OP_TEXT = 0x25 // [0x25][UTF-8, 1..512 bytes]
+    const val OP_KEY = 0x26 // [0x26][mods u8: 1 Ctrl, 2 Shift, 4 Alt, 8 Win][vk u8, Windows virtual-key, never 0]
+    const val MAX_TEXT_BYTES = 512
+    const val MOD_CTRL = 1
+    const val MOD_SHIFT = 2
+    const val MOD_ALT = 4
+    const val MOD_WIN = 8
     const val OP_PING = 0x30
     const val OP_PONG = 0x31
     const val OP_BYE = 0x32
@@ -436,6 +443,17 @@ object Protocol {
     )
 
     fun releaseAll(): ByteArray = byteArrayOf(OP_RELEASE_ALL.toByte())
+
+    /** TEXT: [utf8] must hold 1..[MAX_TEXT_BYTES] bytes (the caller splits longer text on character boundaries). */
+    fun text(utf8: ByteArray): ByteArray {
+        require(utf8.size in 1..MAX_TEXT_BYTES) { "text size ${utf8.size}" }
+        return byteArrayOf(OP_TEXT.toByte()) + utf8
+    }
+
+    fun key(mods: Int, vk: Int): ByteArray {
+        require(vk in 1..255) { "vk $vk" }
+        return byteArrayOf(OP_KEY.toByte(), (mods and 0x0F).toByte(), vk.toByte())
+    }
 
     fun windowAction(action: Int): ByteArray = byteArrayOf(OP_WINDOW_ACTION.toByte(), action.toByte())
 

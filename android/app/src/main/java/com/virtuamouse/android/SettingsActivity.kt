@@ -249,7 +249,24 @@ class SettingsActivity : AppCompatActivity() {
 
     private fun buildTouchpadOptions() {
         optionsContainer.addView(sectionLabel(modeName(InputMode.TOUCHPAD)))
-        optionsContainer.addView(explanation("Drag on the screen like a laptop trackpad (landscape); the buttons below the pad are the mouse buttons."))
+        optionsContainer.addView(explanation("Drag on the screen like a laptop trackpad (landscape); the mouse buttons sit below the pad or in a column on its left."))
+        optionsContainer.addView(sliderRow(
+            label = "Touchpad speed",
+            min = InputSettings.MIN_TOUCHPAD_SPEED,
+            max = InputSettings.MAX_TOUCHPAD_SPEED,
+            value = settings.touchpadSpeed,
+            format = { String.format("%.1f\u00D7", it) },
+        ) { settings.touchpadSpeed = it })
+        optionsContainer.addView(segmentRow(
+            label = "Buttons position",
+            options = listOf("Bottom", "Left side"),
+            selected = settings.buttonsPosition.ordinal,
+        ) { settings.buttonsPosition = ButtonsPosition.entries[it] })
+        optionsContainer.addView(segmentRow(
+            label = "Keyboard layout",
+            options = listOf("ITA", "ENG"),
+            selected = settings.keyboardLayout.ordinal,
+        ) { settings.keyboardLayout = KeyboardLayoutId.entries[it] })
     }
 
     private fun buildMotionOptions() {

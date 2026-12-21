@@ -140,6 +140,8 @@ auto-reconnect for that PC and tells the user.
 | 0x22 | SCROLL | phone→PC | v i16, h i16 | 120 = one wheel notch; v>0 scrolls up (away from user), h>0 scrolls right |
 | 0x23 | ZOOM | phone→PC | delta i16 | 120 = one zoom step; >0 zoom in. PC = Ctrl held + vertical wheel(delta) |
 | 0x24 | RELEASE_ALL | phone→PC | — | release every held button |
+| 0x25 | TEXT | phone→PC | UTF-8, 1..=512 bytes (rest of the payload) | typed on the PC with Unicode key events; `\r\n`/`\n`/`\r` → Enter (one press per `\r\n`), `\t` → Tab, other control chars (< 0x20, 0x7F) skipped. Empty, >512 bytes or invalid UTF-8 = decode error |
+| 0x26 | KEY | phone→PC | mods u8, vk u8 | one key press: mods bits 1 Ctrl, 2 Shift, 4 Alt, 8 Win (higher bits must be 0); vk = Windows virtual-key code, ≠ 0. Arrows, Home/End, PageUp/PageDown, Insert/Delete use the extended flag. Other values = decode error |
 | 0x30 | PING | phone→PC | t u64 (phone ms) | phone sends every 1 s while connected |
 | 0x31 | PONG | PC→phone | t u64 (echo) | PC answers each PING; phone shows round-trip time |
 | 0x32 | BYE | both | reason u8: 0 user disconnected, 1 revoked by PC, 2 removed on phone, 3 PC app closing | then close |
@@ -295,6 +297,8 @@ OP_BUTTON = 0x21
 OP_SCROLL = 0x22
 OP_ZOOM = 0x23
 OP_RELEASE_ALL = 0x24
+OP_TEXT = 0x25
+OP_KEY = 0x26
 OP_PING = 0x30
 OP_PONG = 0x31
 OP_BYE = 0x32
@@ -313,6 +317,12 @@ OP_WINDOW_ACTION = 0x60
 WINDOW_ACTION_MINIMIZE = 1
 LINK_BLUETOOTH = 0
 LINK_WIFI_DIRECT = 1
+
+TEXT_MAX = 512
+KEY_MOD_CTRL = 1
+KEY_MOD_SHIFT = 2
+KEY_MOD_ALT = 4
+KEY_MOD_WIN = 8
 
 QL_SLOTS = 20
 QL_LABEL_MAX = 24
@@ -336,6 +346,7 @@ CLOSE_SILENT = 0xFF  // for PcHooks::close_request
 - **v1.2** (TASK-21): QL_CONFIG, QL_ICON, QL_LAUNCH, QL_RESULT, QL_ICON_REQUEST,
   Quick launch (20 slots, revision, icons, program/keys actions).
 - **v1.3** (TASK-23): WINDOW_ACTION (0x60) — minimize foreground window.
+- **v1.4**: TEXT (0x25) and KEY (0x26) — text and key presses from the phone.
 - **PC 1.0.14 / APK 1.0.20**: Wi-Fi Direct removed (see above); the wire format does not change.
 
 The protocol version byte in HELLO stays **1** throughout; new opcodes are additive and

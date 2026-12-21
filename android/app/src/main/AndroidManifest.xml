@@ -73,6 +73,12 @@
             android:exported="false"
             android:screenOrientation="portrait" />
 
+        <!-- Barcode / QR reader for the touchpad: back camera preview, portrait or landscape. -->
+        <activity
+            android:name=".ScanActivity"
+            android:exported="false"
+            android:screenOrientation="fullSensor" />
+
         <activity
             android:name=".SettingsActivity"
             android:exported="false"

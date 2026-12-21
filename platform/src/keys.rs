@@ -5,7 +5,7 @@ use std::mem::size_of;
 
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
-    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, VIRTUAL_KEY,
+    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, VIRTUAL_KEY,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,16 +103,99 @@ pub(crate) fn combo_inputs(keys: &[Key]) -> Vec<INPUT> {
         .collect()
 }
 
-/// Un solo `SendInput` per tutta la combinazione: nessun altro input si infila in mezzo.
-pub(crate) fn send_combo(keys: &[Key]) -> Result<(), String> {
-    let inputs = combo_inputs(keys);
+/// Tasti virtuali di un KEY: modificatori (bit 1 Ctrl, 2 Shift, 4 Alt, 8 Win) e il tasto
+/// principale `vk`, con il flag "extended" per frecce, Home/End, PagSu/PagGiu', Ins/Canc.
+pub(crate) fn vk_combo(mods: u8, vk: u8) -> Vec<Key> {
+    let mut keys = Vec::with_capacity(5);
+    for (bit, mod_vk) in [(1u8, 0x11u16), (2, 0x10), (4, 0x12), (8, 0x5B)] {
+        if mods & bit != 0 {
+            keys.push(Key { vk: mod_vk, ext: false, modifier: true });
+        }
+    }
+    let ext = matches!(vk, 0x21..=0x28 | 0x2D | 0x2E);
+    keys.push(Key { vk: u16::from(vk), ext, modifier: false });
+    keys
+}
+
+fn unicode_input(unit: u16, up: bool) -> INPUT {
+    let mut flags = KEYEVENTF_UNICODE;
+    if up {
+        flags |= KEYEVENTF_KEYUP;
+    }
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VIRTUAL_KEY(0),
+                wScan: unit,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    }
+}
+
+fn key_pair(k: Key) -> [INPUT; 2] {
+    [key_input(k, false), key_input(k, true)]
+}
+
+fn unicode_pair(unit: u16) -> [INPUT; 2] {
+    [unicode_input(unit, false), unicode_input(unit, true)]
+}
+
+/// Un INPUT giu' e uno su per ogni unita' UTF-16 di `text`. `\r\n` e `\n`/`\r` = Enter,
+/// `\t` = Tab, gli altri caratteri di controllo si saltano.
+pub(crate) fn text_inputs(text: &str) -> Vec<INPUT> {
+    let mut out = Vec::with_capacity(text.len() * 2);
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        let vk = match c {
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                Some(0x0D)
+            }
+            '\n' => Some(0x0D),
+            '\t' => Some(0x09),
+            c if (c as u32) < 0x20 || c == '\u{7f}' => None,
+            c => {
+                let mut buf = [0u16; 2];
+                for &unit in c.encode_utf16(&mut buf).iter() {
+                    out.extend(unicode_pair(unit));
+                }
+                continue;
+            }
+        };
+        if let Some(vk) = vk {
+            out.extend(key_pair(Key { vk, ext: false, modifier: false }));
+        }
+    }
+    out
+}
+
+fn send_all(inputs: &[INPUT]) -> Result<(), String> {
+    if inputs.is_empty() {
+        return Ok(());
+    }
     // SAFETY: `inputs` e' una slice di INPUT validi e `size_of::<INPUT>()` e' la dimensione richiesta.
-    let sent = unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
+    let sent = unsafe { SendInput(inputs, size_of::<INPUT>() as i32) };
     if sent as usize == inputs.len() {
         Ok(())
     } else {
         Err("Windows blocked the keys (is a window running as administrator in front?)".into())
     }
+}
+
+/// Tutto il testo in un solo `SendInput`: nessun altro input si infila in mezzo.
+pub(crate) fn send_text(text: &str) -> Result<(), String> {
+    send_all(&text_inputs(text))
+}
+
+/// Un solo `SendInput` per tutta la combinazione: nessun altro input si infila in mezzo.
+pub(crate) fn send_combo(keys: &[Key]) -> Result<(), String> {
+    send_all(&combo_inputs(keys))
 }
 
 /// Controlla solo i nomi (nessun tasto viene premuto): serve a rifiutare una configurazione sbagliata.
@@ -171,5 +254,62 @@ mod tests {
         assert!(parse_combo(&[]).is_err());
         assert!(parse_combo(&["Ctrl", "Nope"]).unwrap_err().contains("Nope"));
         assert!(parse_combo(&["A", "Ctrl"]).is_err() && parse_combo(&["A", "B"]).is_err());
+    }
+
+    fn triples(inputs: &[INPUT]) -> Vec<(u16, u16, u32)> {
+        inputs
+            .iter()
+            // SAFETY: tutti gli INPUT qui sono di tipo tastiera.
+            .map(|i| unsafe {
+                let ki = i.Anonymous.ki;
+                (ki.wVk.0, ki.wScan, ki.dwFlags.0)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn text_becomes_unicode_pairs_with_enter_and_tab() {
+        let t = triples(&text_inputs("a\r\nb\n\t\u{1}\u{7f}"));
+        let uni = KEYEVENTF_UNICODE.0;
+        let up = KEYEVENTF_KEYUP.0;
+        assert_eq!(
+            t,
+            [
+                (0, 0x61, uni), (0, 0x61, uni | up),          // a
+                (0x0D, 0, 0), (0x0D, 0, up),                  // \r\n = un solo Enter
+                (0, 0x62, uni), (0, 0x62, uni | up),          // b
+                (0x0D, 0, 0), (0x0D, 0, up),                  // \n
+                (0x09, 0, 0), (0x09, 0, up),                  // \t
+            ]
+        );
+        // Una coppia surrogata: due unita' UTF-16, ognuna giu' e su.
+        let t = triples(&text_inputs("\u{1F600}"));
+        assert_eq!(
+            t,
+            [(0, 0xD83D, uni), (0, 0xD83D, uni | up), (0, 0xDE00, uni), (0, 0xDE00, uni | up)]
+        );
+    }
+
+    #[test]
+    fn vk_combo_holds_modifiers_and_marks_extended_keys() {
+        let keys = vk_combo(1 | 2, 0x25);
+        let seq: Vec<(u16, bool, bool)> = keys
+            .iter()
+            .map(|k| (k.vk, k.ext, k.modifier))
+            .collect();
+        assert_eq!(seq, [(0x11, false, true), (0x10, false, true), (0x25, true, false)]);
+        let inputs = combo_inputs(&keys);
+        assert_eq!(
+            triples(&inputs),
+            [
+                (0x11, 0, 0), (0x10, 0, 0), (0x25, 0, 0x01), // freccia sinistra: extended
+                (0x25, 0, 0x03), (0x10, 0, 0x02), (0x11, 0, 0x02),
+            ]
+        );
+        assert!(!vk_combo(0, 0x41)[0].ext);
+        assert_eq!(vk_combo(8, 0x41)[0].vk, 0x5B);
+        assert!(vk_combo(0, 0x2E)[0].ext); // Canc
+        assert!(vk_combo(0, 0x24)[0].ext); // Home
+        assert!(!vk_combo(0, 0x0D)[0].ext); // Enter
     }
 }

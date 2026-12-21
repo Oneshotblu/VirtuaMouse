@@ -283,8 +283,17 @@ class HandGestureSettingsTest {
         ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
             scenario.onActivity { activity ->
                 val root = activity.findViewById<ViewGroup>(android.R.id.content)
-                assertTrue(allViews(root).filterIsInstance<SeekBar>().isEmpty())
-                // The touchpad has no options of its own: the only switch on the screen is the update check's.
+                // The touchpad has its own options: speed, buttons position and keyboard layout.
+                val speed = sliderOf(root, "Touchpad speed")
+                progress(speed, 0f)
+                assertEquals(0.5f, s.touchpadSpeed, 1e-3f)
+                progress(speed, 1f)
+                assertEquals(2f, s.touchpadSpeed, 1e-3f)
+                allViews(root).first { it.hasOwnText("Left side") && it.isClickable }.performClick()
+                assertEquals(ButtonsPosition.LEFT, s.buttonsPosition)
+                allViews(root).first { it.hasOwnText("ENG") && it.isClickable }.performClick()
+                assertEquals(KeyboardLayoutId.ENG, s.keyboardLayout)
+                assertTrue(allViews(root).none { it.hasOwnText("Move (open hand)") })
                 val switches = allViews(root).filterIsInstance<Switch>()
                 assertEquals("only the update check switch", 1, switches.size)
                 assertTrue(allViews(switches.single().parent as ViewGroup).any { it.hasOwnText("Check automatically") })

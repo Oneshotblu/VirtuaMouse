@@ -20,6 +20,9 @@ fun InputMode.label(context: Context): String = context.getString(
 /** How the motion-sensor mode steers the pointer. */
 enum class MotionStyle { AIR_POINTER, TILT }
 
+/** Touchpad screen: where the Left / wheel / Right buttons sit. */
+enum class ButtonsPosition { BOTTOM, LEFT }
+
 /**
  * User options for the pointer modes, stored in the plain SharedPreferences file
  * "input_settings". Values are clamped to their documented ranges on write, so a
@@ -69,6 +72,25 @@ class InputSettings(context: Context) {
     var spaceViewHands: Boolean
         get() = prefs.getBoolean(KEY_SPACEVIEW_HANDS, true)
         set(value) = prefs.edit().putBoolean(KEY_SPACEVIEW_HANDS, value).apply()
+
+    /** Touchpad speed, a multiplier of the built-in gain. Range 0.5..2, default 1. */
+    var touchpadSpeed: Float
+        get() = prefs.getFloat(KEY_TOUCHPAD_SPEED, DEFAULT_TOUCHPAD_SPEED).coerceIn(MIN_TOUCHPAD_SPEED, MAX_TOUCHPAD_SPEED)
+        set(value) = prefs.edit()
+            .putFloat(KEY_TOUCHPAD_SPEED, value.coerceIn(MIN_TOUCHPAD_SPEED, MAX_TOUCHPAD_SPEED))
+            .apply()
+
+    /** Touchpad screen: the three mouse buttons under the pad (default) or in a column on its left. */
+    var buttonsPosition: ButtonsPosition
+        get() = ButtonsPosition.entries.firstOrNull { it.name == prefs.getString(KEY_BUTTONS_POSITION, null) }
+            ?: ButtonsPosition.BOTTOM
+        set(value) = prefs.edit().putString(KEY_BUTTONS_POSITION, value.name).apply()
+
+    /** On-screen keyboard layout of the touchpad screen. */
+    var keyboardLayout: KeyboardLayoutId
+        get() = KeyboardLayoutId.entries.firstOrNull { it.name == prefs.getString(KEY_KEYBOARD_LAYOUT, null) }
+            ?: KeyboardLayoutId.ITA
+        set(value) = prefs.edit().putString(KEY_KEYBOARD_LAYOUT, value.name).apply()
 
     // ---- Hand gestures (defaults mirror GestureConfig). The index-finger click and the index + middle click have no option:
     // they always work as the defaults say.
@@ -224,6 +246,10 @@ class InputSettings(context: Context) {
     companion object {
         const val PREFS_NAME = "input_settings"
 
+        const val MIN_TOUCHPAD_SPEED = 0.5f
+        const val MAX_TOUCHPAD_SPEED = 2f
+        const val DEFAULT_TOUCHPAD_SPEED = 1f
+
         const val MIN_SENSITIVITY = 0.5f
         const val MAX_SENSITIVITY = 6f
         const val DEFAULT_MOTION_SENSITIVITY = 2.0f
@@ -245,6 +271,9 @@ class InputSettings(context: Context) {
         private val DEFAULT_GESTURE = GestureConfig()
 
         private const val KEY_MODE = "mode"
+        private const val KEY_TOUCHPAD_SPEED = "touchpad_speed"
+        private const val KEY_BUTTONS_POSITION = "buttons_position"
+        private const val KEY_KEYBOARD_LAYOUT = "keyboard_layout"
         private const val KEY_CAMERA_STYLE = "camera_style"
         private const val KEY_MIGRATED_S22 = "migrated_s22"
         private const val KEY_MIGRATED_S23 = "migrated_s23"

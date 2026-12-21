@@ -70,6 +70,8 @@ pub struct VirtuaUi {
     update: crate::updates::UpdateUi,
     /// `--demo`: the update check never touches the network.
     demo: bool,
+    /// Textures dropped when the window went to the tray (reloaded when shown again).
+    assets_freed: bool,
 }
 
 struct ShotState {
@@ -87,9 +89,21 @@ impl VirtuaUi {
         demo: bool,
     ) -> Self {
         configure_style(&cc.egui_ctx);
-        // Status, log, pairing and icon changes wake the window instead of a periodic timer.
+        let tray = if tray {
+            Tray::new(&cc.egui_ctx, backend.clone(), window_hwnd(cc), show_signal)
+        } else {
+            None
+        };
+        // Status, log, pairing and icon changes wake the window instead of a periodic timer. A
+        // window hidden in the tray gets no wake (it only burns CPU and memory): showing it again
+        // requests a repaint, which reads the latest state.
         let repaint_ctx = cc.egui_ctx.clone();
-        backend.watch(Arc::new(move || repaint_ctx.request_repaint()));
+        let win = tray.as_ref().map(|tray| tray.win.clone());
+        backend.watch(Arc::new(move || {
+            if !win.as_ref().is_some_and(|win| win.hidden.load(Ordering::SeqCst)) {
+                repaint_ctx.request_repaint();
+            }
+        }));
         let has_shot = screenshot_path.is_some();
         let (width, height, rgba) = crate::icon_rgba();
         let icon = Some(cc.egui_ctx.load_texture(
@@ -98,11 +112,7 @@ impl VirtuaUi {
             TextureOptions::LINEAR,
         ));
         Self {
-            tray: if tray {
-                Tray::new(&cc.egui_ctx, backend.clone(), window_hwnd(cc), show_signal)
-            } else {
-                None
-            },
+            tray,
             backend,
             name_edit: String::new(),
             name_loaded: false,
@@ -126,6 +136,7 @@ impl VirtuaUi {
             apk: apk_share::ApkPanel::new(),
             update: crate::updates::UpdateUi::new(),
             demo,
+            assets_freed: false,
         }
     }
 
@@ -295,6 +306,17 @@ impl eframe::App for VirtuaUi {
     }
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        if let Some(tray) = &self.tray {
+            let hidden = tray.win.hidden.load(Ordering::SeqCst);
+            if hidden && !self.assets_freed {
+                // QR and Quick launch icons are not visible in the tray and reload on demand.
+                self.qr_tex = None;
+                self.quick_icons = vec![None; QL_SLOTS];
+                self.assets_freed = true;
+            } else if !hidden {
+                self.assets_freed = false;
+            }
+        }
         if self.tray.is_some() {
             self.poll_tray(ctx, frame);
             // No periodic repaint here: the backend wakes the window when status, log or
@@ -1570,6 +1592,20 @@ impl WindowCtl {
 /// How often the watcher looks at the window (the tooltip and the backend every other time).
 const TRAY_WATCH_PERIOD: Duration = Duration::from_millis(150);
 
+/// Pause between hiding the window and trimming the working set.
+const TRIM_AFTER_HIDE: Duration = Duration::from_secs(2);
+
+/// Ask Windows to move this process's idle pages out of the working set (what Task Manager shows).
+/// They come back on demand, so it is done once per hide, never in a loop.
+fn trim_memory() {
+    use windows::Win32::System::Memory::{SetProcessWorkingSetSizeEx, SETPROCESSWORKINGSETSIZEEX_FLAGS};
+    use windows::Win32::System::Threading::GetCurrentProcess;
+    // SAFETY: pseudo-handle of the current process (not closed); (MAX, MAX) means "empty it".
+    let _ = unsafe {
+        SetProcessWorkingSetSizeEx(GetCurrentProcess(), usize::MAX, usize::MAX, SETPROCESSWORKINGSETSIZEEX_FLAGS(0))
+    };
+}
+
 /// Tray icon plus the flags its handlers set. The icon itself must stay on the
 /// main thread (`TrayIcon` is reference counted, not `Send`); the watcher thread
 /// updates a tooltip string, hides the window when it is minimized and requests a repaint.
@@ -1672,6 +1708,9 @@ impl Tray {
             let open = open.clone();
             let _ = std::thread::Builder::new().name("vm-tray".into()).spawn(move || {
                 let mut was_minimized = false;
+                // When the window went to the tray, and not yet trimmed: one trim per hide.
+                let mut hidden_since: Option<Instant> = None;
+                let mut was_hidden = false;
                 let mut round = 0u32;
                 while !stop.load(Ordering::Relaxed) {
                     std::thread::sleep(TRAY_WATCH_PERIOD);
@@ -1691,6 +1730,21 @@ impl Tray {
                         win.hide_async();
                     }
                     was_minimized = minimized;
+
+                    // A hidden window needs almost none of the ~90 MB the OpenGL driver and egui
+                    // touched while painting: hand them back once, after the hide has settled.
+                    let hidden = win.hidden.load(Ordering::SeqCst);
+                    if hidden && !was_hidden {
+                        hidden_since = Some(Instant::now());
+                        ctx.request_repaint(); // one logic pass to drop the tray-hidden textures
+                    } else if !hidden {
+                        hidden_since = None;
+                    }
+                    was_hidden = hidden;
+                    if hidden_since.is_some_and(|t| t.elapsed() >= TRIM_AFTER_HIDE) {
+                        hidden_since = None;
+                        trim_memory();
+                    }
 
                     round = round.wrapping_add(1);
                     if !round.is_multiple_of(2) {

@@ -136,6 +136,23 @@ class TouchpadGesturesTest {
     }
 
     @Test
+    fun movementBeyondThreeDpStartsMovingButStaysTapUntilTheOriginalSlop() {
+        val g = TouchpadGestures(slopPx = 10f, tapDragRadiusPx = 40f, moveSlopPx = 3f)
+        g.down(0L, 100f, 100f)
+        assertEquals(listOf<Action>(Move(4f, 0f)), g.move(4f, 0f))
+        assertEquals(listOf<Action>(LeftClick), g.up(100L, 104f, 100f))
+    }
+
+    @Test
+    fun movementPastTheOriginalSlopBecomesADragNotATap() {
+        val g = TouchpadGestures(slopPx = 10f, tapDragRadiusPx = 40f, moveSlopPx = 3f)
+        g.down(0L, 100f, 100f)
+        assertEquals(listOf<Action>(Move(4f, 0f)), g.move(4f, 0f))
+        assertEquals(listOf<Action>(Move(7f, 0f)), g.move(7f, 0f))
+        assertEquals(emptyList<Action>(), g.up(900L, 111f, 100f))
+    }
+
+    @Test
     fun cancelDoesNotClick() {
         val g = gestures()
         g.down(0L, 100f, 100f)
